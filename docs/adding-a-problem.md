@@ -144,10 +144,15 @@ array, then by `deepEqual` in `web/lib.js`, so `True` is not `1`. As in the
 Python driver in `web/runners.js`, a judge with `outputParam` compares that
 argument after the call, and one with `outputPrefixParam` expects the
 reference to change that argument in place and return how many leading items
-to keep, then compares that prefix. Nothing in that folder is served.
+to keep, then compares that prefix. A class judge's reference defines the
+class its `className` names instead, and each case is replayed as that driver
+replays it: a new instance from the first operation's arguments, then each
+operation in turn, with what an operation returns compared as `null` when
+every case expects `null` from it, since the driver treats that operation as
+void. Nothing in that folder is served.
 
-Only an `exact` function judge over plain values can have one so far; the
-other checkers, linked lists, trees and class judges come later. Write the
+Only an `exact` judge over plain values can have one so far; the other
+checkers, linked lists and trees come later. Write the
 plainest correct solution rather than a fast one: it is read to settle whether
 a case is wrong. It should still finish quickly at the bounds the problem
 states, since a case at those bounds may be added later. A reference also

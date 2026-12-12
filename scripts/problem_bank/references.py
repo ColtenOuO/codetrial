@@ -3,13 +3,13 @@
 The shape checks in rules.py cannot tell a wrong `expected` from a right one,
 and a wrong one fails a correct candidate in the interview. A reference under
 problem-bank/references/ is a correct answer, named after its judge, that
-defines a function named after the judge's `entry`; --check runs it on every
-case and compares what it returns as the page would. Nothing in that folder
-is embedded or served.
+defines a function named after the judge's `entry`, or for a class judge the
+class it names; --check runs it on every case and compares what it returns as
+the page would. Nothing in that folder is embedded or served.
 
-Only `exact` function judges over plain values have a reference so far: the
-other checkers live in web/lib.js and src/tasks/validation.rs, and a linked
-list, a tree or a class needs a codec or a driver first.
+Only `exact` judges over plain values have a reference so far: the other
+checkers live in web/lib.js and src/tasks/validation.rs, and a linked list or
+a tree needs a codec first.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from .bank import ROOT
+from .rules import method_return_types
 
 REFERENCES = ROOT / "problem-bank" / "references"
 
@@ -38,11 +39,18 @@ def check_references(judges: dict, directory: Path = REFERENCES) -> None:
         judge = judges.get(judge_id)
         if judge is None:
             raise RuntimeError(f"{judge_id}: no judge has this id")
-        if judge.get("kind") != "function" or judge.get("checker") != "exact":
+        if (
+            judge.get("kind") not in ("function", "class")
+            or judge.get("checker") != "exact"
+        ):
             raise RuntimeError(
-                f"{judge_id}: only an exact judge of kind function has a reference so far"
+                f"{judge_id}: only an exact judge has a reference so far"
             )
-        if any(judge.get("argTypes") or []) or "outputType" in judge:
+        if (
+            any(judge.get("argTypes") or [])
+            or any(judge.get("constructorArgTypes") or [])
+            or "outputType" in judge
+        ):
             raise RuntimeError(
                 f"{judge_id}: a linked or tree value needs a codec before it has a reference"
             )
@@ -60,7 +68,12 @@ def check_references(judges: dict, directory: Path = REFERENCES) -> None:
                 raise RuntimeError(
                     f"{judge_id}: fails to load: {type(error).__name__}: {error}"
                 ) from error
-            run_cases(judge_id, judge, getattr(module, judge["entry"], None))
+            if judge["kind"] == "class":
+                run_class_cases(
+                    judge_id, judge, getattr(module, judge["className"], None)
+                )
+            else:
+                run_cases(judge_id, judge, getattr(module, judge["entry"], None))
         finally:
             sys.modules.pop(name, None)
 
@@ -69,26 +82,60 @@ def run_cases(judge_id: str, judge: dict, solve) -> None:
     if not callable(solve):
         raise RuntimeError(f"{judge_id}: defines no function {judge['entry']}")
     for number, case in enumerate(judge["cases"], start=1):
-        # A fresh copy, read as the page hands it over, so a reference that
-        # changes its arguments changes nothing a later case or the generated
-        # judge reads.
-        args = json.loads(
-            json.dumps(case["input"]),
-            parse_int=js_number,
-            parse_float=js_number,
-            parse_constant=lambda _: None,
-        )
+        args = handed_over(case["input"])
         try:
             actual = answer(judge, args, solve(*args))
         except Exception as error:  # any failure is the case's
             raise RuntimeError(
                 f"{judge_id}: case {number} raises {type(error).__name__}: {error}"
             ) from error
-        if not same(actual, case["expected"]):
+        compare(judge_id, number, case, actual)
+
+
+def run_class_cases(judge_id: str, judge: dict, cls) -> None:
+    """Replay each case's operations as the Python driver in web/runners.js does."""
+    if not isinstance(cls, type):
+        raise RuntimeError(f"{judge_id}: defines no class {judge['className']}")
+    # The driver drops what a void operation returns, so it compares as null.
+    void = {
+        operation
+        for operation, kind in method_return_types(judge).items()
+        if kind == "void"
+    }
+    for number, case in enumerate(judge["cases"], start=1):
+        operations, args_list = handed_over(case["input"])
+        try:
+            instance = cls(*args_list[0])
+            actual = [None]
+            for operation, args in zip(operations[1:], args_list[1:]):
+                returned = getattr(instance, operation)(*args)
+                actual.append(None if operation in void else returned)
+            actual = json.loads(json.dumps(finite(actual), allow_nan=False))
+        except Exception as error:  # any failure is the case's
             raise RuntimeError(
-                f"{judge_id}: case {number} expects {shown(case['expected'])}, "
-                f"the reference returns {shown(actual)}"
-            )
+                f"{judge_id}: case {number} raises {type(error).__name__}: {error}"
+            ) from error
+        compare(judge_id, number, case, actual)
+
+
+def handed_over(value):
+    """A fresh copy, read as the page hands it over, so a reference that
+    changes its arguments changes nothing a later case or the generated judge
+    reads."""
+    return json.loads(
+        json.dumps(value),
+        parse_int=js_number,
+        parse_float=js_number,
+        parse_constant=lambda _: None,
+    )
+
+
+def compare(judge_id: str, number: int, case: dict, actual) -> None:
+    if not same(actual, case["expected"]):
+        raise RuntimeError(
+            f"{judge_id}: case {number} expects {shown(case['expected'])}, "
+            f"the reference returns {shown(actual)}"
+        )
 
 
 def answer(judge: dict, args: list, returned):
